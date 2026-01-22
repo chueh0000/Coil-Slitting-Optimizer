@@ -16,6 +16,7 @@ def clear_results():
 # --- SIDEBAR: GLOBAL CONFIGURATION ---
 with st.sidebar:
     st.header("⚙️ 原料設定")
+    MASTER_LENGTH = st.number_input("長度 (m)", value=1000.0, step=50.0, min_value=1.0, on_change=clear_results)
     MASTER_WIDTH = st.number_input("寬度 (mm)", value=1230.0, step=10.0, on_change=clear_results)
     THICKNESS = st.number_input("厚度 (mm)", value=1.0, step=0.1, on_change=clear_results)
     # User inputs kg/m^3, we convert to kg/mm^3 internally
@@ -167,61 +168,68 @@ if st.session_state.optimization_result:
     st.divider()
     st.header("2. 優化結果")
     
-    # --- SUMMARY METRICS ---
-    total_master_length = sum(final_run_lengths)
-    
-    # Waste Calculation
-    total_used_mass = total_master_length * MASTER_WIDTH * THICKNESS * DENSITY_KG_MM3
-    total_order_mass = edited_df["重量 (kg)"].sum()
-    waste_mass = total_used_mass - total_order_mass
-    waste_pct = (waste_mass / total_used_mass) * 100
-    
-    col1, col2, col3 = st.columns(3)
-    col1.metric("總原料長度需求", f"{total_master_length/1000:,.2f} m")
-    col2.metric("總處理重量", f"{total_used_mass:,.0f} kg")
-    col3.metric("預估廢料", f"{waste_pct:.2f}%", delta_color="inverse")
-    
-    # --- DETAILED PATTERN TABLE ---
     st.subheader("切割方案明細")
-    
     results_list = []
-    
     for i, length in enumerate(final_run_lengths):
-        if length > 0.1:  # Filter out unused patterns
+        if length > 0.1:
             pat_col = final_patterns[:, i]
-            
-            # Create a readable string for the mix
             mix_str = []
             used_width = 0
-            
-            # For visualization logic
-            viz_widths = []
-            viz_labels = []
-            
             for j, count in enumerate(pat_col):
                 if count > 0:
-                    mix_str.append(f"{item_ids[j]}: {int(count)}個")
+                    mix_str.append(f"{item_ids[j]}: {int(count)}")
                     used_width += count * (item_widths[j] + KERF)
-                    # Add to viz lists
-                    for _ in range(int(count)):
-                        viz_widths.append(item_widths[j])
-                        viz_labels.append(item_ids[j])
-            
-            # Add Kerf adjustment for final usage calculation (remove last kerf)
             used_width -= KERF 
             
             results_list.append({
-                # "Pattern ID": f"P{i+1}",
-                "原料長度 (m)": length / 1000,
-                "配置": ", ".join(mix_str),
+                "長度 (m)": length / 1000,
+                "配置內容": ", ".join(mix_str),
                 "寬度利用率 (%)": (used_width / MASTER_WIDTH) * 100
             })
 
     results_df = pd.DataFrame(results_list)
     st.dataframe(
         results_df.style.format({
-            "原料長度 (m)": "{:.2f}", 
+            "長度 (m)": "{:.2f}", 
             "寬度利用率 (%)": "{:.3f}%"
         }), 
         use_container_width=True
     )
+
+    st.divider()
+
+    # 1. Total Length Needed (mm -> m)
+    total_run_mm = sum(final_run_lengths)
+    total_run_m = total_run_mm / 1000
+    
+    # 2. Coil Calculation
+    # How many full coils?
+    coils_float = total_run_m / MASTER_LENGTH
+    coils_needed = int(np.ceil(coils_float))
+    
+    # Remainder on last coil
+    last_coil_usage_m = total_run_m % MASTER_LENGTH
+    if last_coil_usage_m == 0 and total_run_m > 0: 
+        last_coil_usage_m = MASTER_LENGTH
+        
+    last_coil_pct = (last_coil_usage_m / MASTER_LENGTH)
+    
+    # Mass Calculations
+    total_used_mass = total_run_mm * MASTER_WIDTH * THICKNESS * DENSITY_KG_MM3
+    mass_per_coil = (MASTER_LENGTH * 1000) * MASTER_WIDTH * THICKNESS * DENSITY_KG_MM3
+    
+    # --- METRICS ROW ---
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("需求原料卷數", f"{coils_needed} 卷")
+    c2.metric("總產出長度", f"{total_run_m:,.1f} m")
+    c3.metric("總投料重量", f"{total_used_mass:,.0f} kg")
+    c4.metric("單卷參考重", f"{mass_per_coil:,.0f} kg")
+
+    # --- COIL VISUALIZATION ---
+    st.text(f"前 {coils_needed - 1} 卷為 100% 使用")
+    st.text(f"第 {coils_needed} 卷剩餘長度: {MASTER_LENGTH - last_coil_usage_m:.1f} m ({(1-last_coil_pct)*100:.1f}%)")
+    
+    # Progress bar for the last coil
+    st.progress(last_coil_pct)
+    if (1 - last_coil_pct) > 0.2:
+        st.warning("⚠️ 注意：最後一卷原料卷的剩餘長度較多 (>20%)。建議湊單以填滿原料卷。")
